@@ -18,6 +18,8 @@ package in.co.akshitbansal.springwebquery.pathmapper;
 
 import com.github.benmanes.caffeine.cache.Cache;
 import com.google.common.util.concurrent.Striped;
+import in.co.akshitbansal.springwebquery.exception.QueryConfigurationException;
+import in.co.akshitbansal.springwebquery.exception.QueryFieldValidationException;
 import lombok.*;
 import org.jspecify.annotations.Nullable;
 
@@ -96,7 +98,7 @@ public class CachedDTOToEntityPathMapper extends DTOToEntityPathMapper {
 	}
 
 	/**
-	 * Returns a cached result for the supplied key, or rethrows a cached failure.
+	 * Returns a cached result or reports the original failure as the cause at the current call site.
 	 *
 	 * @param cacheKey cache entry key
 	 *
@@ -107,8 +109,14 @@ public class CachedDTOToEntityPathMapper extends DTOToEntityPathMapper {
 		MappingResult result = successfulResolutions.get(cacheKey);
 		if (result != null) return result;
 		RuntimeException ex = failedResolutions.getIfPresent(cacheKey);
-		if (ex != null) throw ex;
-		return null;
+		if (ex == null) return null;
+		if (ex instanceof QueryFieldValidationException failure) {
+			throw new QueryFieldValidationException(failure.getMessage(), failure.getFieldPath(), failure);
+		}
+		if (ex instanceof QueryConfigurationException) {
+			throw new QueryConfigurationException(ex.getMessage(), ex);
+		}
+		throw new RuntimeException(ex.getMessage(), ex);
 	}
 
 	/**

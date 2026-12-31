@@ -21,6 +21,8 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.google.common.util.concurrent.Striped;
 import in.co.akshitbansal.springwebquery.common.entity.UserEntity;
 import in.co.akshitbansal.springwebquery.common.model.User;
+import in.co.akshitbansal.springwebquery.exception.QueryConfigurationException;
+import in.co.akshitbansal.springwebquery.exception.QueryFieldValidationException;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
@@ -115,30 +117,51 @@ class CachedDTOToEntityPathMapperTest {
 	}
 
 	@Test
-	void testShouldReturnSameInstanceForRepeatedFailedLookup() {
-		// Constructing the mapper
-		ConcurrentMap<CacheKey, MappingResult> successfulResolutions = new ConcurrentHashMap<>();
-		Cache<CacheKey, RuntimeException> failedResolutions = newFailedResolutions();
-		Striped<Lock> stripedLock = newStripedLock();
-		CachedDTOToEntityPathMapper mapper = new CachedDTOToEntityPathMapper(
-				UserEntity.class, User.class,
-				successfulResolutions, failedResolutions, stripedLock
+	void cachedFieldFailurePreservesTheOriginalCauseAndFieldPath() {
+		var failures = newFailedResolutions();
+		var mapper = new CachedDTOToEntityPathMapper(
+				UserEntity.class, User.class, new ConcurrentHashMap<>(), failures, newStripedLock()
 		);
 
-		// Asserting that the cache is empty
-		assertEquals(0, failedResolutions.estimatedSize());
+		var original = assertThrows(QueryFieldValidationException.class, () -> mapper.map("hello"));
+		var hit = assertThrows(QueryFieldValidationException.class, () -> mapper.map("hello"));
+		var nextHit = assertThrows(QueryFieldValidationException.class, () -> mapper.map("hello"));
 
-		// Loading mapper's cache with one result
-		RuntimeException ex = assertThrows(RuntimeException.class, () -> mapper.map("hello"));
-		// Asserting that the cache has one entry
-		assertEquals(1, failedResolutions.estimatedSize());
+		assertNotSame(original, hit);
+		assertNotSame(hit, nextHit);
+		assertSame(original, hit.getCause());
+		assertSame(original, nextHit.getCause());
+		assertEquals(original.getMessage(), hit.getMessage());
+		assertEquals("hello", hit.getFieldPath());
+		assertEquals(1, failures.estimatedSize());
+	}
 
-		// Calling the mapper again with the same path
-		RuntimeException ex2 = assertThrows(RuntimeException.class, () -> mapper.map("hello"));
-		// Asserting that the cache has one entry
-		assertEquals(1, failedResolutions.estimatedSize());
-		// The result objects should be the same (== not just equals)
-		assertSame(ex, ex2);
+	@Test
+	void cachedInvalidEntityPathRemainsAConfigurationError() {
+		var mapper = new CachedDTOToEntityPathMapper(
+				UserEntity.class, User.class, new ConcurrentHashMap<>(), newFailedResolutions(), newStripedLock()
+		);
+
+		var original = assertThrows(QueryConfigurationException.class, () -> mapper.map("addresses.city"));
+		var hit = assertThrows(QueryConfigurationException.class, () -> mapper.map("addresses.city"));
+
+		assertSame(original, hit.getCause());
+		assertEquals(original.getMessage(), hit.getMessage());
+	}
+
+	@Test
+	void cachedUnexpectedFailureKeepsItsCause() {
+		var failures = newFailedResolutions();
+		var original = new IllegalStateException("unexpected failure");
+		failures.put(CacheKey.of(UserEntity.class, User.class, "hello"), original);
+		var mapper = new CachedDTOToEntityPathMapper(
+				UserEntity.class, User.class, new ConcurrentHashMap<>(), failures, newStripedLock()
+		);
+
+		var hit = assertThrowsExactly(RuntimeException.class, () -> mapper.map("hello"));
+
+		assertSame(original, hit.getCause());
+		assertEquals(original.getMessage(), hit.getMessage());
 	}
 
 	private Cache<CacheKey, RuntimeException> newFailedResolutions() {
